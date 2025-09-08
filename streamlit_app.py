@@ -1,73 +1,74 @@
 import streamlit as st
-import openai
+from openai import OpenAI
 import tempfile
 
-st.title("AI Pitch Assistant - MVP")
+st.title("🎙️ AI Pitch Assistant - MVP")
 
-# Caricamento API Key (da secrets su Streamlit Cloud o input locale)
-openai.api_key = st.secrets.get("OPENAI_API_KEY") or st.text_input("OpenAI API key", type="password")
+# --- Lettura API Key ---
+if "OPENAI_API_KEY" in st.secrets:
+    api_key = st.secrets["OPENAI_API_KEY"]
+    st.success("✅ API Key caricata dai Secrets")
+else:
+    api_key = st.text_input("Inserisci la tua OpenAI API Key", type="password")
 
-st.write("Carica un file audio del cliente (wav o mp3).")
+if not api_key:
+    st.warning("⚠️ Inserisci una API Key per continuare")
+    st.stop()
 
-# Upload file audio
-audio_file = st.file_uploader("Carica audio cliente", type=["wav", "mp3"])
+# Inizializza il client
+client = OpenAI(api_key=api_key)
 
-# Selezione fase della chiamata
-call_phase = st.selectbox("Fase della chiamata", [
-    "1 - Profilazione",
-    "2 - Primo trade",
-    "3 - Free margin & diversificazione",
-    "4 - Pitch aumento capitale"
-])
+# --- Upload audio ---
+uploaded_file = st.file_uploader("Carica un file audio (.mp3 o .wav)", type=["mp3", "wav"])
 
-if st.button("Elabora"):
-    if not audio_file:
-        st.error("Carica un file audio prima.")
-    else:
+# --- Seleziona fase della chiamata ---
+fase = st.selectbox(
+    "Seleziona la fase della chiamata:",
+    [
+        "1 - Conoscere il cliente",
+        "2 - Accesso piattaforma e primo trade",
+        "3 - Focus sul free margin e diversificazione",
+        "4 - Pitch per aumento capitale"
+    ]
+)
+
+if uploaded_file and st.button("Elabora"):
+    with tempfile.NamedTemporaryFile(delete=False) as tmp:
+        tmp.write(uploaded_file.read())
+        tmp_path = tmp.name
+
+    try:
         # --- Trascrizione con Whisper ---
-        with st.spinner("Trascrivo audio con Whisper..."):
-            t = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
-            t.write(audio_file.read())
-            t.flush()
-            t.close()
-            with open(t.name, "rb") as f:
-                transcript_resp = openai.audio.transcriptions.create(
-                    model="whisper-1",
-                    file=f
-                )
-            transcript = transcript_resp.text
-
-        st.subheader("Trascrizione cliente")
+        with open(tmp_path, "rb") as f:
+            transcript_resp = client.audio.transcriptions.create(
+                model="whisper-1",
+                file=f
+            )
+        transcript = transcript_resp.text
+        st.subheader("📄 Trascrizione")
         st.write(transcript)
 
-        # --- Generazione pitch con GPT-5 ---
-        with st.spinner("Genero pitch con GPT-5..."):
-            prompt_system = """
-Sei un assistente AI che supporta un account manager nel settore investimenti.
-Il tuo compito è generare script brevi, domande e pitch da usare in chiamata con i clienti.
-Ogni cliente segue un percorso strutturato in più chiamate: il tuo output deve essere sempre
-coerente con la fase in cui si trova il cliente.
+        # --- Prompt per GPT-5 ---
+        system_prompt = f"""
+        Sei un assistente che aiuta un consulente a condurre chiamate di trading.
+        Fase attuale: {fase}.
+        Trascrizione della chiamata: {transcript}.
+        
+        Obiettivo: scrivi una pitch chiara, semplice e persuasiva che il consulente può leggere al cliente.
+        """
 
-[Incolla qui tutto il prompt-sistema delle 4 chiamate che abbiamo scritto prima]
-            """
+        response = client.chat.completions.create(
+            model="gpt-4o-mini",  # puoi sostituire con "gpt-5" quando disponibile
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": "Genera la pitch ora."}
+            ],
+            max_tokens=300
+        )
 
-            user_message = f"""
-Siamo nella fase: {call_phase}.
-Trascrizione cliente: {transcript}
+        pitch = response.choices[0].message.content
+        st.subheader("💡 Pitch generata")
+        st.write(pitch)
 
-Genera uno script breve (30-60 secondi), chiaro e persuasivo che il consulente può leggere.
-"""
-
-            response = openai.chat.completions.create(
-                model="gpt-5",
-                messages=[
-                    {"role": "system", "content": prompt_system},
-                    {"role": "user", "content": user_message}
-                ],
-                max_tokens=300
-            )
-
-            pitch = response.choices[0].message.content
-
-        st.subheader("Pitch suggerito")
-        st.text_area("Copialo e leggilo", pitch, height=200)
+    except Exception as e:
+        st.error(f"❌ Errore: {e}")
